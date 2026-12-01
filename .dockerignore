@@ -10,3 +10,7 @@
 tests/
 data/
 *.md
+
+# AM 01/Dec/26 - secrets stay out of the build context entirely; at runtime
+# the key is passed with docker run --env-file .env, never baked into the image
+.env
