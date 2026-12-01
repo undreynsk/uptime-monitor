@@ -187,11 +187,18 @@ uv run uvicorn app.main:app
 | `GET` | `/sites` | Alle Websites auflisten |
 | `GET` | `/sites/{id}` | Eine Website abrufen |
 | `DELETE` | `/sites/{id}` | Eine Website samt Verlauf löschen |
+| `GET` | `/sites/{id}/checks?limit=50` | Prüfverlauf, neueste zuerst (`limit` 1-500) |
+| `GET` | `/sites/{id}/stats?hours=24` | Uptime und mittlere Antwortzeit über ein Zeitfenster (`hours` 1-720) |
 
 Eine Website gilt als **erreichbar (up)**, wenn sie geantwortet hat und der Statuscode
 unter 500 liegt. Ein `4xx` zählt weiterhin als erreichbar (der Server ist gesund, das
 Problem liegt an der Anfrage); nur Timeouts, Verbindungsfehler und `5xx` gelten als
 nicht erreichbar (down).
+
+`/stats` liefert `uptime_percent`, `avg_response_time_ms`, `checks_total`,
+`checks_failed` und `period_hours`. Enthält das Zeitfenster keine einzige Prüfung,
+kommen beide Mittelwerte als `null` zurück und nicht als `0`: eine noch nie geprüfte
+Website ist etwas anderes als eine, die das ganze Fenster über ausgefallen war.
 
 ---
 
@@ -231,6 +238,5 @@ uv run pytest
 
 ## Roadmap
 
-- `GET /sites/{id}/checks` — jüngster Prüfverlauf
-- `GET /sites/{id}/stats` — Verfügbarkeit in % und durchschnittliche Antwortzeit über einen Zeitraum
 - Unit-Tests für `check_site` mit `httpx.MockTransport`
+- Letzter bekannter Status jeder Website direkt in `GET /sites`

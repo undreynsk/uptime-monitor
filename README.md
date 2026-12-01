@@ -181,10 +181,17 @@ uv run uvicorn app.main:app
 | `GET` | `/sites` | List all sites |
 | `GET` | `/sites/{id}` | Get one site |
 | `DELETE` | `/sites/{id}` | Delete a site and its history |
+| `GET` | `/sites/{id}/checks?limit=50` | Recent check history, newest first (`limit` 1-500) |
+| `GET` | `/sites/{id}/stats?hours=24` | Uptime and average response time over a window (`hours` 1-720) |
 
 A site counts as **up** if it answered and the status code is below 500. A `4xx`
 still counts as up (the server is healthy, the request is the problem); only
 timeouts, connection errors, and `5xx` count as down.
+
+`/stats` returns `uptime_percent`, `avg_response_time_ms`, `checks_total`,
+`checks_failed` and `period_hours`. When the window holds no checks at all, both
+averages come back as `null` rather than `0`: a site nobody has checked yet is not
+the same as a site that was down the whole time.
 
 ---
 
@@ -224,6 +231,5 @@ uv run pytest
 
 ## Roadmap
 
-- `GET /sites/{id}/checks` — recent check history
-- `GET /sites/{id}/stats` — uptime % and average response time over a period
 - Unit tests for `check_site` using `httpx.MockTransport`
+- Last known status of every site mixed into `GET /sites`

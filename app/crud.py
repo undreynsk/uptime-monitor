@@ -1,7 +1,22 @@
-from sqlalchemy import select
+from dataclasses import dataclass
+from datetime import timedelta
+
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import CheckResult, Site
+from app.models import CheckResult, Site, utcnow
+
+
+# AM 28/Nov/26 - plain result type for the stats query, same idea as the checker's
+# CheckOutcome: crud hands back ordinary values and knows nothing about Pydantic.
+# StatsRead (schemas.py) is built from this object by FastAPI, not the other way round.
+@dataclass
+class SiteStats:
+    uptime_percent:       float | None   # AM 28/Nov/26 - None when the window is empty
+    avg_response_time_ms: float | None   # AM 28/Nov/26 - None when nothing answered
+    checks_total:         int
+    checks_failed:        int
+    period_hours:         int
 
 
 async def create_site(session: AsyncSession, url: str, name: str | None) -> Site:
@@ -60,3 +75,58 @@ async def save_check_result(
     )
     session.add(result)
     await session.commit()
+
+
+async def get_checks_for_site(
+    session: AsyncSession, site_id: int, limit: int
+) -> list[ CheckResult ]:
+    # AM 28/Nov/26 - newest first: the usual question is "what happened lately".
+    # id descending is the tie-breaker, because one round writes several results
+    # within the same millisecond and checked_at alone leaves their order undefined.
+    result = await session.scalars(
+        select( CheckResult )
+        .where( CheckResult.site_id == site_id )
+        .order_by( CheckResult.checked_at.desc(), CheckResult.id.desc() )
+        .limit( limit )
+    )
+    return list( result )
+
+
+async def get_stats_for_site(
+    session: AsyncSession, site_id: int, hours: int
+) -> SiteStats:
+    # AM 28/Nov/26 - utcnow() comes from models.py, the same clock the rows are
+    # written with, so the window boundary can never drift from stored timestamps
+    since = utcnow() - timedelta( hours = hours )
+
+    # AM 28/Nov/26 - one query, three aggregates, computed by the database rather
+    # than by loading every row into Python. AVG skips NULL response_time_ms on its
+    # own, so failed checks do not drag the average down to zero.
+    row = await session.execute(
+        select(
+            func.count( CheckResult.id ),
+            func.sum( case( ( CheckResult.is_up.is_( False ), 1 ), else_ = 0 ) ),
+            func.avg( CheckResult.response_time_ms ),
+        ).where(
+            CheckResult.site_id == site_id,
+            CheckResult.checked_at >= since,
+        )
+    )
+    total, failed, avg_ms = row.one()
+
+    # AM 28/Nov/26 - COUNT always returns a number, but SUM over zero rows returns
+    # NULL, so failed needs a floor of 0 while total does not.
+    total  = total or 0
+    failed = failed or 0
+
+    # AM 28/Nov/26 - the division-by-zero guard: an empty window reports None,
+    # not 0%, because "no data" and "down the whole time" are different answers.
+    uptime = round( ( total - failed ) / total * 100, 1 ) if total else None
+
+    return SiteStats(
+        uptime_percent       = uptime,
+        avg_response_time_ms = round( avg_ms, 1 ) if avg_ms is not None else None,
+        checks_total         = total,
+        checks_failed        = failed,
+        period_hours         = hours,
+    )
