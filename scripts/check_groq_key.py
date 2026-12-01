@@ -26,18 +26,18 @@ def read_key() -> str | None:
 
 key = read_key()
 if key is None:
-    sys.exit( "GROQ_API_KEY не найден в .env или пустой" )
+    sys.exit( "GROQ_API_KEY is missing from .env or empty" )
 
 # AM 01/Dec/26 - format checks only, no characters of the secret are printed
-print( "ключ найден, длина:", len( key ) )
-print( "формат Groq (gsk_...):", key.startswith( "gsk_" ) )
+print( "key found, length:", len( key ) )
+print( "Groq format (gsk_...):", key.startswith( "gsk_" ) )
 if key.startswith( "xai-" ):
-    print( "ВНИМАНИЕ: это ключ xAI (Grok), а не Groq" )
+    print( "WARNING: this is an xAI (Grok) key, not a Groq key" )
 
 try:
     response = httpx.get( API_URL, headers = { "Authorization": f"Bearer {key}" }, timeout = 20 )
 except httpx.HTTPError as error:
-    sys.exit( f"сеть: {type( error ).__name__}: {error}" )
+    sys.exit( f"network error: {type( error ).__name__}: {error}" )
 
 print( "HTTP", response.status_code )
 if response.status_code != 200:
@@ -46,7 +46,7 @@ if response.status_code != 200:
     sys.exit( 1 )
 
 models = sorted( response.json()[ "data" ], key = lambda m: m[ "id" ] )
-print( "моделей доступно:", len( models ) )
+print( "models available:", len( models ) )
 for model in models:
     active  = "" if model.get( "active", True ) else "  (inactive)"
     context = model.get( "context_window" )
