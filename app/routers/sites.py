@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
 from app.database import get_session
-from app.schemas import CheckRead, SiteCreate, SiteRead, StatsRead
+from app.schemas import CheckRead, SiteCreate, SiteRead, SiteStatusRead, StatsRead
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 
@@ -21,9 +21,18 @@ async def create_site(
     return site
 
 
-@router.get("", response_model=list[SiteRead])
-async def list_sites(session: AsyncSession = Depends(get_session)) -> list[SiteRead]:
-    return await crud.list_sites(session)
+@router.get( "", response_model = list[ SiteStatusRead ] )
+async def list_sites( session: AsyncSession = Depends( get_session ) ) -> list[ SiteStatusRead ]:
+    """All sites, each with its most recent check."""
+    items = []
+    for site, check in await crud.list_sites_with_last_check( session ):
+        # AM 01/Dec/26 - the site fields come from the ORM object; last_check is not
+        # an attribute of Site, so it stays at its default None and is filled in here
+        item = SiteStatusRead.model_validate( site )
+        if check is not None:
+            item.last_check = CheckRead.model_validate( check )
+        items.append( item )
+    return items
 
 
 @router.get("/{site_id}", response_model=SiteRead)

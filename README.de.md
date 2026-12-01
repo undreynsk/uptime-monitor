@@ -50,7 +50,14 @@ app/
     checker.py       # check_site(): prüft EINE Website (reines Netzwerk, keine DB)
     scheduler.py     # run_monitor(): Hintergrundschleife, nebenläufige Prüfungen
 tests/
+  conftest.py        # In-Memory-Datenbank und HTTP-Client ohne Server für die Tests
+  test_api.py        # /sites-Endpunkte: Liste, Prüfverlauf, Statistik
+  test_checker.py    # check_site() mit gefälschtem Transport, ohne echtes Netzwerk
   test_database.py   # Tests für die Fail-fast-DB-Prüfung
+scripts/
+  bench_async.py         # 50 echte Websites: nacheinander vs. nebenläufig geprüft
+  check_groq_key.py      # ist der Groq-API-Key in .env gültig (kommende LLM-Schicht)
+  probe_tool_calling.py  # welches Tool jedes Groq-Modell für Beispielfragen aufruft
 ```
 
 Die Schichten sind getrennt: `checker` kennt das Netzwerk, aber nicht die Datenbank;
@@ -184,7 +191,7 @@ uv run uvicorn app.main:app
 | Methode | Pfad | Beschreibung |
 | --- | --- | --- |
 | `POST` | `/sites` | Website hinzufügen: `{ "url": "...", "name": "..." }` |
-| `GET` | `/sites` | Alle Websites auflisten |
+| `GET` | `/sites` | Alle Websites auflisten, jeweils mit der letzten Prüfung |
 | `GET` | `/sites/{id}` | Eine Website abrufen |
 | `DELETE` | `/sites/{id}` | Eine Website samt Verlauf löschen |
 | `GET` | `/sites/{id}/checks?limit=50` | Prüfverlauf, neueste zuerst (`limit` 1-500) |
@@ -199,6 +206,10 @@ nicht erreichbar (down).
 `checks_failed` und `period_hours`. Enthält das Zeitfenster keine einzige Prüfung,
 kommen beide Mittelwerte als `null` zurück und nicht als `0`: eine noch nie geprüfte
 Website ist etwas anderes als eine, die das ganze Fenster über ausgefallen war.
+
+`GET /sites` ergänzt jede Website um `last_check`: ihre neueste Prüfung, oder `null`,
+wenn der Scheduler die Website noch nicht erreicht hat. Eine Anfrage beantwortet so
+die Frage „welche Websites sind gerade nicht erreichbar“.
 
 ---
 
@@ -228,15 +239,46 @@ asyncio.run(try_url("https://httpbin.org/status/500"))
 
 ---
 
+## Warum async
+
+Eine Prüfung verbringt fast ihre ganze Zeit mit Warten: DNS, Verbindungsaufbau, TLS,
+der Server bereitet die Antwort vor. Prüft man nacheinander, dauert eine Runde so lange
+wie die Summe all dieser Wartezeiten. Prüft man nebenläufig, überlappen sich die
+Wartezeiten, und die Runde dauert ungefähr so lange wie die langsamsten paar Websites.
+
+`scripts/bench_async.py` misst genau das: 50 echte öffentliche Websites, das echte
+`check_site`, die Standardeinstellungen (Timeout 5 s, höchstens 20 Prüfungen gleichzeitig):
+
+| Modus | 50 Websites |
+| --- | --- |
+| Nacheinander | 35,3 s |
+| Nebenläufig (`asyncio.gather` + Semaphore mit 20) | 3,4 s |
+
+Etwa 10-mal schneller. Die sequenzielle Runde hängt an der Summe aller Antwortzeiten
+(36,3 s in diesem Lauf), die nebenläufige an den langsamsten Antworten (2,2 s) plus
+dem Warten auf einen freien Platz in der Semaphore. Der Gewinn kommt vom Warten auf
+das Netzwerk, nicht vom Rechnen: CPU-lastige Arbeit würde durch async nicht schneller.
+
+```bash
+uv run python scripts/bench_async.py
+```
+
+Die Zahlen hängen vom Netzwerk ab; gemessen im Dezember 2026 über einen Heimanschluss.
+
+---
+
 ## Tests
 
 ```bash
 uv run pytest
 ```
 
+Kein Test greift auf das echte Netzwerk oder auf `monitor.db` zu: `check_site` läuft
+gegen `httpx.MockTransport`, die API-Tests gegen eine SQLite-Datenbank im Speicher.
+
 ---
 
 ## Roadmap
 
-- Unit-Tests für `check_site` mit `httpx.MockTransport`
-- Letzter bekannter Status jeder Website direkt in `GET /sites`
+- Fragen zu den Monitoring-Daten in natürlicher Sprache: ein LLM-Agent, der die
+  vorhandenen Abfragen als Tools aufruft

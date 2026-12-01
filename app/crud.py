@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models import CheckResult, Site, utcnow
 
@@ -35,9 +36,31 @@ async def get_site_by_url(session: AsyncSession, url: str) -> Site | None:
     return await session.scalar(select(Site).where(Site.url == url))
 
 
-async def list_sites(session: AsyncSession) -> list[Site]:
-    result = await session.scalars(select(Site).order_by(Site.id))
-    return list(result)
+# AM 01/Dec/26 - every site paired with its newest check (None if it has none yet),
+# in ONE query instead of one extra query per site.
+async def list_sites_with_last_check(
+    session: AsyncSession,
+) -> list[ tuple[ Site, CheckResult | None ] ]:
+    # AM 01/Dec/26 - ROW_NUMBER numbers each site's checks from the newest one, with
+    # the same ordering and tie-breaker as get_checks_for_site, so "last check" here
+    # is always the first row of /checks. SQLite supports window functions since 3.25.
+    ranked = select(
+        CheckResult,
+        func.row_number().over(
+            partition_by = CheckResult.site_id,
+            order_by     = ( CheckResult.checked_at.desc(), CheckResult.id.desc() ),
+        ).label( "rn" ),
+    ).subquery()
+    last_check = aliased( CheckResult, ranked )
+
+    # AM 01/Dec/26 - LEFT OUTER JOIN keeps sites that have no checks at all;
+    # rn = 1 sits in the ON clause, not in WHERE, or those sites would drop out
+    result = await session.execute(
+        select( Site, last_check )
+        .outerjoin( last_check, and_( last_check.site_id == Site.id, ranked.c.rn == 1 ) )
+        .order_by( Site.id )
+    )
+    return [ ( site, check ) for site, check in result ]
 
 
 async def delete_site(session: AsyncSession, site: Site) -> None:

@@ -29,6 +29,14 @@ class CheckRead(BaseModel):
     error: str | None
 
 
+# AM 01/Dec/26 - the list view: a site plus its most recent check, so one request
+# answers "which sites are down right now". A separate schema, not a new field on
+# SiteRead: POST and GET /sites/{id} do not compute the last check, and a null there
+# would wrongly read as "never checked".
+class SiteStatusRead( SiteRead ):
+    last_check: CheckRead | None = None   # AM 01/Dec/26 - None until the first round reaches the site
+
+
 class StatsRead( BaseModel ):
     """Aggregated availability of one site over a time window."""
 

@@ -47,7 +47,14 @@ app/
     checker.py       # check_site(): checks ONE site (pure network, no DB)
     scheduler.py     # run_monitor(): background loop, concurrent checks
 tests/
+  conftest.py        # in-memory database and in-process HTTP client for the tests
+  test_api.py        # /sites endpoints: list, check history, stats
+  test_checker.py    # check_site() against a fake transport, no real network
   test_database.py   # tests for the fail-fast DB guard
+scripts/
+  bench_async.py         # sequential vs concurrent checks of 50 real sites
+  check_groq_key.py      # is the Groq API key in .env valid (upcoming LLM layer)
+  probe_tool_calling.py  # which tool each Groq model calls for sample questions
 ```
 
 The layers are kept separate: `checker` knows the network but not the database,
@@ -178,7 +185,7 @@ uv run uvicorn app.main:app
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/sites` | Add a site: `{ "url": "...", "name": "..." }` |
-| `GET` | `/sites` | List all sites |
+| `GET` | `/sites` | List all sites, each with its most recent check |
 | `GET` | `/sites/{id}` | Get one site |
 | `DELETE` | `/sites/{id}` | Delete a site and its history |
 | `GET` | `/sites/{id}/checks?limit=50` | Recent check history, newest first (`limit` 1-500) |
@@ -192,6 +199,10 @@ timeouts, connection errors, and `5xx` count as down.
 `checks_failed` and `period_hours`. When the window holds no checks at all, both
 averages come back as `null` rather than `0`: a site nobody has checked yet is not
 the same as a site that was down the whole time.
+
+`GET /sites` adds `last_check` to every site: its newest check, or `null` if the
+scheduler has not reached the site yet. One request answers "which sites are down
+right now".
 
 ---
 
@@ -221,15 +232,46 @@ asyncio.run(try_url("https://httpbin.org/status/500"))
 
 ---
 
+## Why async
+
+A check spends almost all of its time waiting: DNS, connecting, TLS, the server
+preparing the answer. Checked one after another, a round takes the sum of all those
+waits. Checked concurrently, the waits overlap, and the round takes about as long as
+the slowest few sites.
+
+`scripts/bench_async.py` measures exactly that: 50 real public sites, the real
+`check_site`, the default settings (5 s timeout, at most 20 checks at once):
+
+| Mode | 50 sites |
+| --- | --- |
+| Sequential | 35.3 s |
+| Concurrent (`asyncio.gather` + semaphore of 20) | 3.4 s |
+
+About 10x faster. The sequential round is pinned to the sum of all response times
+(36.3 s in that run); the concurrent one is bounded by the slowest answers (2.2 s)
+plus waiting for a free semaphore slot. The gain comes from waiting on the network,
+not from computing: CPU-heavy work would get nothing from async.
+
+```bash
+uv run python scripts/bench_async.py
+```
+
+The numbers depend on the network; measured in December 2026 on a home connection.
+
+---
+
 ## Tests
 
 ```bash
 uv run pytest
 ```
 
+No test touches the real network or `monitor.db`: `check_site` runs against
+`httpx.MockTransport`, the API tests against an in-memory SQLite database.
+
 ---
 
 ## Roadmap
 
-- Unit tests for `check_site` using `httpx.MockTransport`
-- Last known status of every site mixed into `GET /sites`
+- Questions about the monitoring data in plain language: an LLM agent that calls
+  the existing queries as tools

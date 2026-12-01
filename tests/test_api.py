@@ -1,6 +1,6 @@
 """ AM 28/Nov/26
-Tests for the two read endpoints added on day 0:
-GET /sites/{id}/checks and GET /sites/{id}/stats.
+Tests for the read endpoints: GET /sites/{id}/checks and GET /sites/{id}/stats
+(added 28/Nov/26), GET /sites with the last check of every site (added 01/Dec/26).
 
 Run: uv run pytest -v
 """
@@ -199,3 +199,72 @@ async def test_stats_hours_out_of_range_is_422( client, db, hours ):
     site = await _make_site( db )
     response = await client.get( f"/sites/{site.id}/stats?hours={hours}" )
     assert response.status_code == 422
+
+
+# AM 01/Dec/26 - GET /sites with no sites at all: an empty list, not an error
+@pytest.mark.asyncio
+async def test_list_sites_empty( client ):
+    response = await client.get( "/sites" )
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+# AM 01/Dec/26 - a site the scheduler has not reached yet is still listed, with
+# last_check null: the LEFT JOIN must not drop it
+@pytest.mark.asyncio
+async def test_list_sites_without_checks_has_null_last_check( client, db ):
+    site = await _make_site( db )
+
+    body = ( await client.get( "/sites" ) ).json()
+
+    assert len( body ) == 1
+    assert body[ 0 ][ "id" ]         == site.id
+    assert body[ 0 ][ "url" ]        == site.url
+    assert body[ 0 ][ "last_check" ] is None
+
+
+# AM 01/Dec/26 - last_check is the newest check by time, not the last row inserted:
+# rows are planted out of order on purpose
+@pytest.mark.asyncio
+async def test_list_sites_last_check_is_newest( client, db ):
+    site = await _make_site( db )
+    now = utcnow()
+    await _add_checks( db, site.id, [
+        { "checked_at": now,                             "is_up": False, "status_code": 503,
+          "response_time_ms": 80.0,  "error": "http_503" },
+        { "checked_at": now - timedelta( minutes = 10 ), "is_up": True,  "status_code": 200,
+          "response_time_ms": 100.0, "error": None },
+    ] )
+
+    last = ( await client.get( "/sites" ) ).json()[ 0 ][ "last_check" ]
+
+    assert last[ "is_up" ]       is False
+    assert last[ "status_code" ] == 503
+    assert last[ "error" ]       == "http_503"
+
+
+# AM 01/Dec/26 - each site gets its own last check, one row per site, in id order:
+# no mixing between sites and no duplicates from the join
+@pytest.mark.asyncio
+async def test_list_sites_last_check_per_site( client, db ):
+    first  = await _make_site( db, "https://first.example.com/" )
+    second = await _make_site( db, "https://second.example.com/" )
+    third  = await _make_site( db, "https://third.example.com/" )
+    now = utcnow()
+    await _add_checks( db, first.id, [
+        { "checked_at": now - timedelta( minutes = 5 ), "is_up": False, "status_code": None,
+          "response_time_ms": None,  "error": "timeout" },
+        { "checked_at": now,                            "is_up": True,  "status_code": 200,
+          "response_time_ms": 100.0, "error": None },
+    ] )
+    await _add_checks( db, second.id, [
+        { "checked_at": now,                            "is_up": False, "status_code": None,
+          "response_time_ms": None,  "error": "connect_error" },
+    ] )
+
+    body = ( await client.get( "/sites" ) ).json()
+
+    assert [ item[ "id" ] for item in body ] == [ first.id, second.id, third.id ]
+    assert body[ 0 ][ "last_check" ][ "is_up" ] is True
+    assert body[ 1 ][ "last_check" ][ "error" ] == "connect_error"
+    assert body[ 2 ][ "last_check" ] is None
