@@ -24,6 +24,7 @@ check — status code, response time, and whether the site was up.
 | HTTP client | httpx (async) |
 | Database | SQLite via SQLAlchemy 2.0 (async) + aiosqlite |
 | Validation / settings | Pydantic v2, pydantic-settings |
+| LLM assistant | LangChain (tool-calling agent) + Groq, model `openai/gpt-oss-120b` |
 | Tests | pytest, pytest-asyncio |
 | Packaging | uv |
 | Containerization | Docker |
@@ -46,6 +47,9 @@ app/
   monitor/
     checker.py       # check_site(): checks ONE site (pure network, no DB)
     scheduler.py     # run_monitor(): background loop, concurrent checks
+  assistant/
+    tools.py         # LLM tools: thin wrappers over crud
+    agent.py         # ask(): tool-calling agent on Groq
 tests/
   conftest.py        # in-memory database and in-process HTTP client for the tests
   test_api.py        # /sites endpoints: list, check history, stats
@@ -53,8 +57,9 @@ tests/
   test_database.py   # tests for the fail-fast DB guard
 scripts/
   bench_async.py         # sequential vs concurrent checks of 50 real sites
-  check_groq_key.py      # is the Groq API key in .env valid (upcoming LLM layer)
+  check_groq_key.py      # is the Groq API key in .env valid
   probe_tool_calling.py  # which tool each Groq model calls for sample questions
+  compare_models.py      # the assistant on two models against known data
 ```
 
 The layers are kept separate: `checker` knows the network but not the database,
@@ -72,6 +77,11 @@ uv sync
 
 This creates a local virtual environment (`.venv`) and installs everything from
 `uv.lock`.
+
+Optional, only for the [LLM assistant](#llm-assistant-in-progress): copy
+`.env.example` to `.env` and put a free Groq API key there
+([console.groq.com/keys](https://console.groq.com/keys), no card required).
+Monitoring and tests run without it. `.env` is git-ignored.
 
 > **Run all commands from the project root.** The database path is relative, so
 > starting from another directory makes the app look for the database in the wrong
@@ -170,6 +180,13 @@ All settings have defaults and can be overridden with environment variables:
 | `CHECK_DEADLINE_SECONDS` | `15` | Hard deadline for one check — backstop above the httpx timeout |
 | `ROUND_TIMEOUT_SECONDS` | `120` | Hard deadline for a whole round; on expiry it is aborted and the scheduler continues |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./monitor.db` | Database connection string |
+| `GROQ_API_KEY` | none | API key for the LLM assistant; only the assistant needs it |
+| `ASSISTANT_MODEL` | `openai/gpt-oss-120b` | Groq model the assistant uses |
+| `ASSISTANT_TIMEOUT` | `30` | Timeout for one LLM request, in seconds |
+
+Besides real environment variables, the settings are read from `.env` in the
+project root. In Docker, `.env` is never copied into the image; pass it at run time
+with `docker run --env-file .env ...`.
 
 Example (Windows PowerShell):
 
@@ -260,6 +277,46 @@ The numbers depend on the network; measured in December 2026 on a home connectio
 
 ---
 
+## LLM assistant (in progress)
+
+Questions about the monitoring data in plain language: "which sites are down right
+now?", "why did the shop go down last night, timeouts or server errors?". A
+tool-calling agent (LangChain + Groq) decides which data it needs, calls the existing
+queries as tools, and answers from their results only.
+
+The model never touches the database. All it can do is ask for one of three tools:
+
+| Tool | Wraps | Used for |
+| --- | --- | --- |
+| `list_sites` | `crud.list_sites_with_last_check` | finding a site id by name or URL, seeing what is down now |
+| `get_stats_for_site` | `crud.get_stats_for_site` | uptime and average response time over N hours |
+| `get_checks_for_site` | `crud.get_checks_for_site` | recent individual checks with error tags |
+
+The tools return the same JSON as the REST API (built by the same Pydantic schemas),
+and an unknown site comes back as an error message the model can explain, not as a
+crash.
+
+**Status:** the agent works, but has no HTTP endpoint yet; `POST /ask` is next. Until
+then, try it from the Python REPL (`uv run python`), against your `monitor.db`:
+
+```python
+import asyncio
+from app.assistant.agent import ask
+
+result = asyncio.run(ask("Which sites are down right now?"))
+print(result.answer)       # plain-text answer
+print(result.tool_calls)   # [ToolCall(name='list_sites', args={})]
+```
+
+**Why `openai/gpt-oss-120b`.** `scripts/compare_models.py` seeds an in-memory
+database with known data, prints the correct numbers, and asks six questions through
+the real agent loop on two models. Both `gpt-oss-120b` and `qwen3.8-27b` answered
+6 of 6 correctly, including a question in Russian and one about a site that does not
+exist. gpt-oss took 1.6-3.7 s per question, Qwen 2.3-43 s: the same accuracy with a
+predictable latency.
+
+---
+
 ## Tests
 
 ```bash
@@ -273,5 +330,8 @@ No test touches the real network or `monitor.db`: `check_site` runs against
 
 ## Roadmap
 
-- Questions about the monitoring data in plain language: an LLM agent that calls
-  the existing queries as tools
+- `POST /ask`: the LLM assistant over HTTP, with clear errors for a missing key,
+  an LLM timeout and the provider's rate limit
+- Search over notes on past incidents (a small RAG), so the assistant can say
+  "this happened before"
+- Tests for the assistant tools without a real LLM call

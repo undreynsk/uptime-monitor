@@ -27,6 +27,7 @@ Verlauf jeder Prüfung — Statuscode, Antwortzeit und ob die Website erreichbar
 | HTTP-Client | httpx (async) |
 | Datenbank | SQLite über SQLAlchemy 2.0 (async) + aiosqlite |
 | Validierung / Einstellungen | Pydantic v2, pydantic-settings |
+| LLM-Assistent | LangChain (Tool-Calling-Agent) + Groq, Modell `openai/gpt-oss-120b` |
 | Tests | pytest, pytest-asyncio |
 | Paketverwaltung | uv |
 | Containerisierung | Docker |
@@ -49,6 +50,9 @@ app/
   monitor/
     checker.py       # check_site(): prüft EINE Website (reines Netzwerk, keine DB)
     scheduler.py     # run_monitor(): Hintergrundschleife, nebenläufige Prüfungen
+  assistant/
+    tools.py         # Tools für das LLM: dünne Hüllen um crud
+    agent.py         # ask(): Tool-Calling-Agent auf Groq
 tests/
   conftest.py        # In-Memory-Datenbank und HTTP-Client ohne Server für die Tests
   test_api.py        # /sites-Endpunkte: Liste, Prüfverlauf, Statistik
@@ -56,8 +60,9 @@ tests/
   test_database.py   # Tests für die Fail-fast-DB-Prüfung
 scripts/
   bench_async.py         # 50 echte Websites: nacheinander vs. nebenläufig geprüft
-  check_groq_key.py      # ist der Groq-API-Key in .env gültig (kommende LLM-Schicht)
+  check_groq_key.py      # ist der Groq-API-Key in .env gültig
   probe_tool_calling.py  # welches Tool jedes Groq-Modell für Beispielfragen aufruft
+  compare_models.py      # der Assistent auf zwei Modellen gegen bekannte Daten
 ```
 
 Die Schichten sind getrennt: `checker` kennt das Netzwerk, aber nicht die Datenbank;
@@ -76,6 +81,11 @@ uv sync
 
 Das erstellt eine lokale virtuelle Umgebung (`.venv`) und installiert alles aus
 `uv.lock`.
+
+Optional, nur für den [LLM-Assistenten](#llm-assistent-in-arbeit): `.env.example`
+nach `.env` kopieren und dort einen kostenlosen Groq-API-Key eintragen
+([console.groq.com/keys](https://console.groq.com/keys), keine Kreditkarte nötig).
+Monitoring und Tests laufen ohne ihn. `.env` ist von git ausgeschlossen.
 
 > **Führe alle Befehle aus dem Projektstammverzeichnis aus.** Der Datenbankpfad ist
 > relativ; ein Start aus einem anderen Verzeichnis lässt die Anwendung die Datenbank
@@ -176,6 +186,13 @@ Alle Einstellungen haben Standardwerte und lassen sich über Umgebungsvariablen
 | `CHECK_DEADLINE_SECONDS` | `15` | Harte Frist für eine Prüfung — Absicherung über dem httpx-Timeout |
 | `ROUND_TIMEOUT_SECONDS` | `120` | Harte Frist für eine ganze Runde; bei Ablauf wird sie abgebrochen und der Scheduler macht weiter |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./monitor.db` | Verbindungszeichenfolge zur Datenbank |
+| `GROQ_API_KEY` | keiner | API-Key für den LLM-Assistenten; nur der Assistent braucht ihn |
+| `ASSISTANT_MODEL` | `openai/gpt-oss-120b` | Groq-Modell, das der Assistent verwendet |
+| `ASSISTANT_TIMEOUT` | `30` | Timeout für eine LLM-Anfrage, in Sekunden |
+
+Neben echten Umgebungsvariablen werden die Einstellungen aus `.env` im
+Projektverzeichnis gelesen. In Docker wird `.env` nie ins Image kopiert; sie wird
+beim Start übergeben: `docker run --env-file .env ...`.
 
 Beispiel (Windows PowerShell):
 
@@ -267,6 +284,48 @@ Die Zahlen hängen vom Netzwerk ab; gemessen im Dezember 2026 über einen Heiman
 
 ---
 
+## LLM-Assistent (in Arbeit)
+
+Fragen zu den Monitoring-Daten in natürlicher Sprache: „welche Websites sind gerade
+nicht erreichbar?“, „warum war der Shop letzte Nacht down - Timeouts oder
+Serverfehler?“. Ein Tool-Calling-Agent (LangChain + Groq) entscheidet selbst, welche
+Daten er braucht, ruft die vorhandenen Abfragen als Tools auf und antwortet
+ausschließlich anhand ihrer Ergebnisse.
+
+Das Modell greift nie auf die Datenbank zu. Es kann nur eines von drei Tools anfordern:
+
+| Tool | Hülle um | Wofür |
+| --- | --- | --- |
+| `list_sites` | `crud.list_sites_with_last_check` | Site-ID nach Name oder URL finden, sehen, was gerade down ist |
+| `get_stats_for_site` | `crud.get_stats_for_site` | Uptime und mittlere Antwortzeit über N Stunden |
+| `get_checks_for_site` | `crud.get_checks_for_site` | letzte einzelne Prüfungen mit Fehlerkennungen |
+
+Die Tools liefern dasselbe JSON wie die REST-API (gebaut von denselben
+Pydantic-Schemas), und eine unbekannte Website kommt als Fehlermeldung zurück, die
+das Modell erklären kann, nicht als Absturz.
+
+**Stand:** Der Agent funktioniert, hat aber noch keinen HTTP-Endpunkt; als Nächstes
+kommt `POST /ask`. Bis dahin lässt er sich im Python-REPL (`uv run python`) gegen die
+eigene `monitor.db` ausprobieren:
+
+```python
+import asyncio
+from app.assistant.agent import ask
+
+result = asyncio.run(ask("Which sites are down right now?"))
+print(result.answer)       # Antwort als Text
+print(result.tool_calls)   # [ToolCall(name='list_sites', args={})]
+```
+
+**Warum `openai/gpt-oss-120b`.** `scripts/compare_models.py` füllt eine
+In-Memory-Datenbank mit bekannten Daten, gibt die korrekten Zahlen aus und stellt
+über die echte Agentenschleife sechs Fragen an zwei Modelle. Sowohl `gpt-oss-120b`
+als auch `qwen3.8-27b` beantworteten 6 von 6 richtig, darunter eine Frage auf
+Russisch und eine zu einer nicht existierenden Website. gpt-oss brauchte 1,6-3,7 s
+pro Frage, Qwen 2,3-43 s: gleiche Genauigkeit, aber vorhersagbare Antwortzeit.
+
+---
+
 ## Tests
 
 ```bash
@@ -280,5 +339,8 @@ gegen `httpx.MockTransport`, die API-Tests gegen eine SQLite-Datenbank im Speich
 
 ## Roadmap
 
-- Fragen zu den Monitoring-Daten in natürlicher Sprache: ein LLM-Agent, der die
-  vorhandenen Abfragen als Tools aufruft
+- `POST /ask`: der LLM-Assistent über HTTP, mit klaren Fehlern bei fehlendem Key,
+  LLM-Timeout und Rate Limit des Anbieters
+- Suche in Notizen zu früheren Vorfällen (ein kleines RAG), damit der Assistent
+  sagen kann: „das gab es schon einmal“
+- Tests für die Assistenten-Tools ohne echten LLM-Aufruf
