@@ -1,0 +1,103 @@
+"""Tools the assistant may call: thin wrappers over crud.
+
+Every tool opens its own short session, returns plain JSON-ready data in the same
+shape as the REST API (the same Pydantic schemas build it), and reports an
+unknown site as data, not as an exception: the model reads the error and can
+answer "no such site" instead of the whole run crashing.
+"""
+
+from typing import Any
+
+from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app import crud
+from app.schemas import CheckRead, SiteStatusRead, StatsRead
+
+
+# AM 01/Dec/26 - argument schemas. The model sees the descriptions and the bounds
+# as JSON Schema, and LangChain validates the arguments against them before the
+# coroutine runs, so an out-of-range value never reaches the database.
+class StatsArgs( BaseModel ):
+    site_id: int = Field( description = "Numeric site id. Call list_sites first if you only know a name or URL." )
+    hours:   int = Field( 24, ge = 1, le = 720, description = "Window length in hours, 1-720. 7 days = 168." )
+
+
+class ChecksArgs( BaseModel ):
+    site_id: int = Field( description = "Numeric site id. Call list_sites first if you only know a name or URL." )
+    # AM 01/Dec/26 - capped at 50, lower than the API's 500: every row lands in the
+    # prompt, and a long list costs tokens without making the answer better
+    limit:   int = Field( 10, ge = 1, le = 50, description = "How many recent checks, newest first, 1-50." )
+
+
+# AM 01/Dec/26 - the error the model sees for a site id that does not exist
+def _no_site( site_id: int ) -> dict[ str, str ]:
+    return { "error": f"No site with id {site_id}. Call list_sites to see the existing ids." }
+
+
+# AM 01/Dec/26 - builds the tools around a session factory, so the app passes the
+# real database and tests or scripts pass an in-memory one (dependency injection)
+def make_tools( session_factory: async_sessionmaker[ AsyncSession ] ) -> list[ StructuredTool ]:
+
+    # AM 01/Dec/26 - all sites with their latest check: how the model maps a name to an id
+    async def list_sites() -> list[ dict[ str, Any ] ]:
+        async with session_factory() as session:
+            rows = await crud.list_sites_with_last_check( session )
+        items = []
+        for site, check in rows:
+            item = SiteStatusRead.model_validate( site )
+            if check is not None:
+                item.last_check = CheckRead.model_validate( check )
+            # AM 01/Dec/26 - mode="json" turns datetimes into ISO strings; without it
+            # LangChain falls back to str() and the model gets Python reprs
+            items.append( item.model_dump( mode = "json" ) )
+        return items
+
+    # AM 01/Dec/26 - aggregated uptime over a window, the same numbers as GET /sites/{id}/stats
+    async def get_stats_for_site( site_id: int, hours: int = 24 ) -> dict[ str, Any ]:
+        async with session_factory() as session:
+            if await crud.get_site( session, site_id ) is None:
+                return _no_site( site_id )
+            stats = await crud.get_stats_for_site( session, site_id = site_id, hours = hours )
+        return StatsRead.model_validate( stats ).model_dump( mode = "json" )
+
+    # AM 01/Dec/26 - individual recent checks, the same rows as GET /sites/{id}/checks
+    async def get_checks_for_site( site_id: int, limit: int = 10 ) -> dict[ str, Any ]:
+        async with session_factory() as session:
+            if await crud.get_site( session, site_id ) is None:
+                return _no_site( site_id )
+            checks = await crud.get_checks_for_site( session, site_id = site_id, limit = limit )
+        return {
+            "site_id": site_id,
+            "checks":  [ CheckRead.model_validate( check ).model_dump( mode = "json" ) for check in checks ],
+        }
+
+    # AM 01/Dec/26 - StructuredTool.from_function(coroutine=...), not @tool on a sync
+    # function: crud is async, and a sync wrapper would block the event loop that also
+    # serves HTTP requests and runs the scheduler
+    return [
+        StructuredTool.from_function(
+            coroutine   = list_sites,
+            name        = "list_sites",
+            description = "List all monitored sites with id, url, name, and the most recent "
+                          "check (last_check is null if the site was never checked). Use it to "
+                          "find a site id by name or URL, or to see which sites are down right now.",
+        ),
+        StructuredTool.from_function(
+            coroutine   = get_stats_for_site,
+            name        = "get_stats_for_site",
+            description = "Uptime percent, average response time, total and failed checks of one "
+                          "site over the last N hours. uptime_percent is null when the window "
+                          "holds no checks, which means 'no data', not 'down'.",
+            args_schema = StatsArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine   = get_checks_for_site,
+            name        = "get_checks_for_site",
+            description = "Recent individual checks of one site, newest first: time (UTC), "
+                          "up or down, HTTP status code, response time, error tag "
+                          "(timeout, connect_error, request_error, http_5xx).",
+            args_schema = ChecksArgs,
+        ),
+    ]

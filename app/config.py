@@ -1,7 +1,20 @@
-from pydantic_settings import BaseSettings
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# AM 02/Dec/26 - .env in the project root, resolved from this file rather than from the
+# working directory: scripts and tools started from any folder find the same file.
+# In Docker it is simply absent (.dockerignore) and the key comes from --env-file.
+ENV_FILE = Path( __file__ ).resolve().parent.parent / ".env"
 
 
 class Settings(BaseSettings):
+    # AM 01/Dec/26 - values come from real environment variables first, then from
+    # .env. A missing .env is not an error. extra="ignore" keeps an unrelated line
+    # in .env from crashing the app at import time.
+    model_config = SettingsConfigDict( env_file = ENV_FILE, extra = "ignore" )
+
     check_interval_seconds: int = 30
     request_timeout_seconds: float = 5.0
     max_concurrent_checks: int = 20
@@ -19,6 +32,14 @@ class Settings(BaseSettings):
     # AM 18/Jul/26 - the app never creates this database itself,
     # it is created once by 'uv run python -m app.installation'
     database_url: str = "sqlite+aiosqlite:///./monitor.db"
+
+    # AM 01/Dec/26 - LLM assistant. SecretStr prints as '**********' in repr, logs and
+    # tracebacks; the real value is reachable only through .get_secret_value().
+    # Optional on purpose: monitoring and tests run without a key, only the
+    # assistant refuses to start without one.
+    groq_api_key:      SecretStr | None = None
+    assistant_model:   str   = "openai/gpt-oss-120b"
+    assistant_timeout: float = 30.0   # AM 01/Dec/26 - seconds for one LLM request
 
 
 settings = Settings()
