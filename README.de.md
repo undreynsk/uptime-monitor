@@ -63,6 +63,7 @@ scripts/
   check_groq_key.py      # ist der Groq-API-Key in .env gültig
   probe_tool_calling.py  # welches Tool jedes Groq-Modell für Beispielfragen aufruft
   compare_models.py      # der Assistent auf zwei Modellen gegen bekannte Daten
+  ask.py                 # Fragen an den Assistenten über die Kommandozeile
 ```
 
 Die Schichten sind getrennt: `checker` kennt das Netzwerk, aber nicht die Datenbank;
@@ -82,7 +83,7 @@ uv sync
 Das erstellt eine lokale virtuelle Umgebung (`.venv`) und installiert alles aus
 `uv.lock`.
 
-Optional, nur für den [LLM-Assistenten](#llm-assistent-in-arbeit): `.env.example`
+Optional, nur für den [LLM-Assistenten](#llm-assistent): `.env.example`
 nach `.env` kopieren und dort einen kostenlosen Groq-API-Key eintragen
 ([console.groq.com/keys](https://console.groq.com/keys), keine Kreditkarte nötig).
 Monitoring und Tests laufen ohne ihn. `.env` ist von git ausgeschlossen.
@@ -284,7 +285,7 @@ Die Zahlen hängen vom Netzwerk ab; gemessen im Dezember 2026 über einen Heiman
 
 ---
 
-## LLM-Assistent (in Arbeit)
+## LLM-Assistent
 
 Fragen zu den Monitoring-Daten in natürlicher Sprache: „welche Websites sind gerade
 nicht erreichbar?“, „warum war der Shop letzte Nacht down - Timeouts oder
@@ -304,18 +305,28 @@ Die Tools liefern dasselbe JSON wie die REST-API (gebaut von denselben
 Pydantic-Schemas), und eine unbekannte Website kommt als Fehlermeldung zurück, die
 das Modell erklären kann, nicht als Absturz.
 
-**Stand:** Der Agent funktioniert, hat aber noch keinen HTTP-Endpunkt; als Nächstes
-kommt `POST /ask`. Bis dahin lässt er sich im Python-REPL (`uv run python`) gegen die
-eigene `monitor.db` ausprobieren:
+Fragen werden über die Kommandozeile gestellt, gegen die eigene `monitor.db` (aus jedem
+Ordner: das Skript wechselt selbst ins Projektverzeichnis):
 
-```python
-import asyncio
-from app.assistant.agent import ask
-
-result = asyncio.run(ask("Which sites are down right now?"))
-print(result.answer)       # Antwort als Text
-print(result.tool_calls)   # [ToolCall(name='list_sites', args={})]
+```bash
+uv run python scripts/ask.py "Which sites are down right now?"
+uv run python scripts/ask.py          # interaktiv: mehrere Fragen, leere Zeile beendet
 ```
+
+```
+  -> list_sites()
+  -> get_checks_for_site(limit=3, site_id=8)
+
+The site http-500 is down because its last checks all returned HTTP 500 ...
+
+  [openai/gpt-oss-120b, 2.9s]
+```
+
+Die Zeilen mit `->` sind die Tool-Aufrufe, die der Agent vor der Antwort gemacht hat.
+Fehlender Key, fehlende Datenbank, Rate Limit von Groq oder Timeout enden mit einer
+klaren Zeile statt eines Tracebacks. Einen HTTP-Endpunkt für den Assistenten gibt es
+bewusst nicht: Für einen einzelnen Nutzer reicht die Kommandozeile, und der Kern des
+Agenten (`ask()`) ist dafür bereit, falls je eine Oberfläche ihn braucht.
 
 **Warum `openai/gpt-oss-120b`.** `scripts/compare_models.py` füllt eine
 In-Memory-Datenbank mit bekannten Daten, gibt die korrekten Zahlen aus und stellt
@@ -339,8 +350,7 @@ gegen `httpx.MockTransport`, die API-Tests gegen eine SQLite-Datenbank im Speich
 
 ## Roadmap
 
-- `POST /ask`: der LLM-Assistent über HTTP, mit klaren Fehlern bei fehlendem Key,
-  LLM-Timeout und Rate Limit des Anbieters
 - Suche in Notizen zu früheren Vorfällen (ein kleines RAG), damit der Assistent
   sagen kann: „das gab es schon einmal“
 - Tests für die Assistenten-Tools ohne echten LLM-Aufruf
+- Eine kurze Bildschirmaufnahme des Assistenten bei der Arbeit

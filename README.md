@@ -60,6 +60,7 @@ scripts/
   check_groq_key.py      # is the Groq API key in .env valid
   probe_tool_calling.py  # which tool each Groq model calls for sample questions
   compare_models.py      # the assistant on two models against known data
+  ask.py                 # ask the assistant from the command line
 ```
 
 The layers are kept separate: `checker` knows the network but not the database,
@@ -78,7 +79,7 @@ uv sync
 This creates a local virtual environment (`.venv`) and installs everything from
 `uv.lock`.
 
-Optional, only for the [LLM assistant](#llm-assistant-in-progress): copy
+Optional, only for the [LLM assistant](#llm-assistant): copy
 `.env.example` to `.env` and put a free Groq API key there
 ([console.groq.com/keys](https://console.groq.com/keys), no card required).
 Monitoring and tests run without it. `.env` is git-ignored.
@@ -277,7 +278,7 @@ The numbers depend on the network; measured in December 2026 on a home connectio
 
 ---
 
-## LLM assistant (in progress)
+## LLM assistant
 
 Questions about the monitoring data in plain language: "which sites are down right
 now?", "why did the shop go down last night, timeouts or server errors?". A
@@ -296,17 +297,28 @@ The tools return the same JSON as the REST API (built by the same Pydantic schem
 and an unknown site comes back as an error message the model can explain, not as a
 crash.
 
-**Status:** the agent works, but has no HTTP endpoint yet; `POST /ask` is next. Until
-then, try it from the Python REPL (`uv run python`), against your `monitor.db`:
+Ask from the command line, against your `monitor.db` (works from any folder: the
+script switches to the project root itself):
 
-```python
-import asyncio
-from app.assistant.agent import ask
-
-result = asyncio.run(ask("Which sites are down right now?"))
-print(result.answer)       # plain-text answer
-print(result.tool_calls)   # [ToolCall(name='list_sites', args={})]
+```bash
+uv run python scripts/ask.py "Which sites are down right now?"
+uv run python scripts/ask.py          # interactive: several questions, empty line to quit
 ```
+
+```
+  -> list_sites()
+  -> get_checks_for_site(limit=3, site_id=8)
+
+The site http-500 is down because its last checks all returned HTTP 500 ...
+
+  [openai/gpt-oss-120b, 2.9s]
+```
+
+The lines with `->` are the tool calls the agent made before answering. A missing
+key, a missing database, Groq's rate limit or a timeout end with one clear line
+instead of a traceback. There is no HTTP endpoint for the assistant on purpose: the
+command line is enough for a single user, and the agent core (`ask()`) is ready for
+one if a UI ever needs it.
 
 **Why `openai/gpt-oss-120b`.** `scripts/compare_models.py` seeds an in-memory
 database with known data, prints the correct numbers, and asks six questions through
@@ -330,8 +342,7 @@ No test touches the real network or `monitor.db`: `check_site` runs against
 
 ## Roadmap
 
-- `POST /ask`: the LLM assistant over HTTP, with clear errors for a missing key,
-  an LLM timeout and the provider's rate limit
 - Search over notes on past incidents (a small RAG), so the assistant can say
   "this happened before"
 - Tests for the assistant tools without a real LLM call
+- A short screen recording of the assistant at work

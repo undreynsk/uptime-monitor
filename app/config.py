@@ -41,5 +41,12 @@ class Settings(BaseSettings):
     assistant_model:   str   = "openai/gpt-oss-120b"
     assistant_timeout: float = 30.0   # AM 01/Dec/26 - seconds for one LLM request
 
+    # AM 02/Dec/26 - no rate limit of our own on the assistant, by decision: for a local
+    # pet project on Groq's free tier it is not worth the code. What guards the quota:
+    # MAX_STEPS in assistant/agent.py caps the model calls of ONE question, and Groq's
+    # own limits answer 429 when the quota is spent. If the service is ever exposed
+    # beyond localhost, a budget of LLM calls per hour / per day belongs here, e.g.
+    # assistant_llm_calls_per_hour and assistant_llm_calls_per_day.
+
 
 settings = Settings()

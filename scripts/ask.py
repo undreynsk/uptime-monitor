@@ -1,0 +1,115 @@
+""" AM 03/Dec/26
+Command-line front end of the LLM assistant: ask questions about the monitoring
+data in monitor.db and see which tools the agent called on the way to the answer.
+
+One question:   uv run python scripts/ask.py "Which sites are down right now?"
+Several:        uv run python scripts/ask.py      (empty line or "exit" to quit)
+
+Works from any folder: the script switches to the project root itself.
+Every question costs 2-4 requests of the free Groq quota.
+"""
+
+import asyncio
+import os
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path( __file__ ).resolve().parent.parent
+
+# AM 03/Dec/26 - makes "app" importable when the script is started by its path
+sys.path.insert( 0, str( ROOT ) )
+
+# AM 05/Dec/26 - the default DATABASE_URL is relative to the current folder; started
+# from scripts/ the script would look for scripts/monitor.db. Done before importing
+# app, because app.database builds the engine at import time
+os.chdir( ROOT )
+
+import groq                                                       # noqa: E402
+from langgraph.errors import GraphRecursionError                  # noqa: E402
+
+from app.assistant.agent import MAX_STEPS, AssistantNotConfigured, ask, build_model  # noqa: E402
+from app.database import engine, ensure_db_exists                 # noqa: E402
+
+# AM 03/Dec/26 - the failures a user can actually run into, each with a message that
+# says what to do; anything else is a bug and keeps its traceback. Looked up with
+# isinstance, like except does, so order matters: APITimeoutError is a subclass of
+# APIConnectionError and has to come first, or a timeout reads as "no network"
+KNOWN_ERRORS = {
+    groq.RateLimitError:     "Groq rate limit reached (429): the free quota is spent for now, try later.",
+    groq.APITimeoutError:    "Groq did not answer in time. Try again.",
+    groq.APIConnectionError: "Cannot reach Groq: check the network connection.",
+    GraphRecursionError:     f"The agent did not finish in {MAX_STEPS} steps, so it was stopped. "
+                             "Try a simpler question.",
+}
+
+# AM 03/Dec/26 - typographic characters the model puts in despite the prompt: they
+# look like plain ones in a terminal but break copying a date or searching for it
+PLAIN_CHARS = str.maketrans( {
+    "\u2010": "-",      # hyphen
+    "\u2011": "-",      # non-breaking hyphen, used in dates: 2026-11-30
+    "\u2012": "-",      # figure dash
+    "\u2013": "-",      # en dash
+    "\u2014": "-",      # em dash
+    "\u00a0": " ",      # no-break space
+    "\u202f": " ",      # narrow no-break space: "~ 950 ms"
+} )
+
+
+# AM 03/Dec/26 - plain ASCII-ish text for the terminal: typographic characters replaced,
+# trailing spaces cut (two of them are a Markdown line break, invisible but copied along)
+def to_plain( text: str ) -> str:
+    lines = text.translate( PLAIN_CHARS ).splitlines()
+    return "\n".join( line.rstrip() for line in lines ).strip()
+
+
+# AM 03/Dec/26 - asks one question and prints the tool calls, the answer and the time;
+# a known failure is printed as one line and the session goes on
+async def answer( question: str ) -> None:
+    started = time.monotonic()
+    try:
+        result = await ask( question )
+    except tuple( KNOWN_ERRORS ) as error:
+        message = next( text for kind, text in KNOWN_ERRORS.items() if isinstance( error, kind ) )
+        print( f"  error: {message}" )
+        return
+
+    for call in result.tool_calls:
+        args = ", ".join( f"{name}={value}" for name, value in call.args.items() )
+        print( f"  -> {call.name}({args})" )
+    print()
+    print( to_plain( result.answer ) )
+    print( f"\n  [{result.model}, {time.monotonic() - started:.1f}s]" )
+
+
+# AM 03/Dec/26 - one question from the arguments, or an interactive loop without them
+async def main() -> None:
+    # AM 03/Dec/26 - both checks up front, so a missing key or a missing database is
+    # one clear line before anything is asked, not an error on every question
+    try:
+        build_model()
+        ensure_db_exists()
+    except ( AssistantNotConfigured, RuntimeError ) as error:
+        sys.exit( str( error ) )
+
+    try:
+        if len( sys.argv ) > 1:
+            await answer( " ".join( sys.argv[ 1: ] ) )
+            return
+
+        print( "Ask about the monitored sites. Empty line or 'exit' to quit." )
+        while True:
+            # AM 03/Dec/26 - input() blocks, so it runs in a thread and the event loop stays free
+            question = ( await asyncio.to_thread( input, "\n? " ) ).strip()
+            if question.lower() in ( "", "exit", "quit" ):
+                break
+            await answer( question )
+    except ( KeyboardInterrupt, EOFError ):
+        print()
+    finally:
+        # AM 03/Dec/26 - close the database connections while the loop is still alive,
+        # otherwise aiosqlite complains about a closed event loop at exit
+        await engine.dispose()
+
+
+asyncio.run( main() )

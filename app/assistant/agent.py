@@ -21,6 +21,9 @@ from app.models import utcnow
 
 # AM 01/Dec/26 - the rules that keep answers grounded. The current time is filled
 # in per question: without it "last night" or "this week" means nothing to the model.
+# AM 03/Dec/26 - plain text, because the only front end is a terminal (scripts/ask.py),
+# which prints Markdown as raw asterisks and pipes. A UI that renders Markdown would
+# need this rule moved out of the prompt into a parameter of ask().
 SYSTEM_PROMPT = """You are the assistant of an uptime monitoring service.
 You answer questions about monitored websites using ONLY the data returned by your tools.
 
@@ -32,6 +35,9 @@ Rules:
 - A site counts as up when it answered with a status below 500.
 - All times are UTC. The current time is {now}.
 - Be brief: a few sentences, key numbers first. Reply in the language of the question.
+- Plain text for a terminal, in any language: no Markdown at all. Never write the
+  characters * # | or backticks, no tables, no bold, no headings.
+  Use a plain hyphen "-" instead of dashes. For several sites, write one short line per site.
 """
 
 # AM 01/Dec/26 - one agent step is one model call or one round of tool calls; the
