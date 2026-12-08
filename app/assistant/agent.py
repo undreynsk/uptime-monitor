@@ -14,6 +14,7 @@ from langchain_core.messages import AIMessage
 from langchain_groq import ChatGroq
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.assistant.incidents import IncidentStore
 from app.assistant.tools import make_tools
 from app.config import settings
 from app.database import SessionFactory
@@ -35,6 +36,10 @@ Rules:
 - A site counts as up when it answered with a status below 500.
 - All times are UTC. The current time is {now}.
 - Be brief: a few sentences, key numbers first. Reply in the language of the question.
+- For "has this happened before?" questions, call search_past_incidents with an
+  English query, whatever the language of the question. A note is a record of the
+  past, not proof about now: say that it is a past case, and check the current state
+  with the other tools.
 - Plain text for a terminal, in any language: no Markdown at all. Never write the
   characters * # | or backticks, no tables, no bold, no headings.
   Use a plain hyphen "-" instead of dashes. For several sites, write one short line per site.
@@ -81,15 +86,17 @@ def build_model( model_name: str | None = None ) -> ChatGroq:
 
 # AM 01/Dec/26 - answers one question. session_factory and model_name are parameters
 # so scripts and tests can point the agent at another database or another model
+# AM 05/Dec/26 - incident_store likewise, for another store of incident notes
 async def ask(
-    question: str,
+    question:        str,
     session_factory: async_sessionmaker[ AsyncSession ] = SessionFactory,
-    model_name: str | None = None,
+    model_name:      str | None                         = None,
+    incident_store:  IncidentStore | None               = None,
 ) -> AssistantAnswer:
     model = build_model( model_name )
     agent = create_agent(
         model         = model,
-        tools         = make_tools( session_factory ),
+        tools         = make_tools( session_factory, incident_store ),
         system_prompt = SYSTEM_PROMPT.format( now = utcnow().strftime( "%Y-%m-%d %H:%M" ) ),
     )
     state = await agent.ainvoke(

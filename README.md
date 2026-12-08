@@ -6,7 +6,7 @@ Asynchronous website uptime monitoring service built with **FastAPI** and **asyn
 
 You register websites through a REST API. A background scheduler then checks all of
 them concurrently on a fixed interval (via `httpx`), and stores the history of every
-check — status code, response time, and whether the site was up.
+check - status code, response time, and whether the site was up.
 
 > An MVP built around real async I/O: concurrent network checks with a bounded
 > concurrency limit, a background task in the application lifespan, a layered
@@ -25,6 +25,7 @@ check — status code, response time, and whether the site was up.
 | Database | SQLite via SQLAlchemy 2.0 (async) + aiosqlite |
 | Validation / settings | Pydantic v2, pydantic-settings |
 | LLM assistant | LangChain (tool-calling agent) + Groq, model `openai/gpt-oss-120b` |
+| Incident search (RAG) | Chroma, embedded; local embeddings (all-MiniLM-L6-v2 via ONNX) |
 | Tests | pytest, pytest-asyncio |
 | Packaging | uv |
 | Containerization | Docker |
@@ -41,7 +42,8 @@ app/
   models.py          # SQLAlchemy models: Site, CheckResult
   schemas.py         # Pydantic schemas (API input/output)
   crud.py            # Database operations (no HTTP knowledge)
-  installation.py    # One-off database setup (create tables)
+  installation.py    # One-off setup: create tables, or seed the demo data
+  demo.py            # Demo data: 5 sites, 60 days of checks, notes on incidents
   routers/
     sites.py         # /sites endpoints
   monitor/
@@ -50,17 +52,20 @@ app/
   assistant/
     tools.py         # LLM tools: thin wrappers over crud
     agent.py         # ask(): tool-calling agent on Groq
+    incidents.py     # IncidentStore: notes on past incidents, search by meaning (Chroma)
 tests/
   conftest.py        # in-memory database and in-process HTTP client for the tests
   test_api.py        # /sites endpoints: list, check history, stats
   test_checker.py    # check_site() against a fake transport, no real network
   test_database.py   # tests for the fail-fast DB guard
+  test_incidents.py  # the incident store and its tool, on a temporary Chroma store
+  test_demo.py       # the demo data: planned incidents in the checks, notes match them
 scripts/
   bench_async.py         # sequential vs concurrent checks of 50 real sites
   check_groq_key.py      # is the Groq API key in .env valid
   probe_tool_calling.py  # which tool each Groq model calls for sample questions
   compare_models.py      # the assistant on two models against known data
-  ask.py                 # ask the assistant from the command line
+  ask.py                 # ask the assistant from the command line (--demo: on the demo data)
 ```
 
 The layers are kept separate: `checker` knows the network but not the database,
@@ -86,7 +91,7 @@ Monitoring and tests run without it. `.env` is git-ignored.
 
 > **Run all commands from the project root.** The database path is relative, so
 > starting from another directory makes the app look for the database in the wrong
-> place — and it will refuse to start rather than create an empty one.
+> place - and it will refuse to start rather than create an empty one.
 
 ---
 
@@ -105,6 +110,9 @@ To drop and recreate all tables (**erases all data**):
 ```bash
 uv run python -m app.installation --force
 ```
+
+Demo data for the assistant goes into a separate database and never touches
+`monitor.db`: see [Demo data](#demo-data).
 
 ---
 
@@ -178,12 +186,13 @@ All settings have defaults and can be overridden with environment variables:
 | `CHECK_INTERVAL_SECONDS` | `30` | Pause between check rounds |
 | `REQUEST_TIMEOUT_SECONDS` | `5` | httpx timeout for one request (applied per phase) |
 | `MAX_CONCURRENT_CHECKS` | `20` | Max checks running at the same time |
-| `CHECK_DEADLINE_SECONDS` | `15` | Hard deadline for one check — backstop above the httpx timeout |
+| `CHECK_DEADLINE_SECONDS` | `15` | Hard deadline for one check - backstop above the httpx timeout |
 | `ROUND_TIMEOUT_SECONDS` | `120` | Hard deadline for a whole round; on expiry it is aborted and the scheduler continues |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./monitor.db` | Database connection string |
 | `GROQ_API_KEY` | none | API key for the LLM assistant; only the assistant needs it |
 | `ASSISTANT_MODEL` | `openai/gpt-oss-120b` | Groq model the assistant uses |
 | `ASSISTANT_TIMEOUT` | `30` | Timeout for one LLM request, in seconds |
+| `INCIDENTS_PATH` | `./incidents` | Folder of the Chroma store with notes on past incidents |
 
 Besides real environment variables, the settings are read from `.env` in the
 project root. In Docker, `.env` is never copied into the image; pass it at run time
@@ -285,13 +294,14 @@ now?", "why did the shop go down last night, timeouts or server errors?". A
 tool-calling agent (LangChain + Groq) decides which data it needs, calls the existing
 queries as tools, and answers from their results only.
 
-The model never touches the database. All it can do is ask for one of three tools:
+The model never touches the database. All it can do is ask for one of four tools:
 
 | Tool | Wraps | Used for |
 | --- | --- | --- |
 | `list_sites` | `crud.list_sites_with_last_check` | finding a site id by name or URL, seeing what is down now |
 | `get_stats_for_site` | `crud.get_stats_for_site` | uptime and average response time over N hours |
 | `get_checks_for_site` | `crud.get_checks_for_site` | recent individual checks with error tags |
+| `search_past_incidents` | `IncidentStore.search` (Chroma) | notes on past incidents: "has this happened before?" |
 
 The tools return the same JSON as the REST API (built by the same Pydantic schemas),
 and an unknown site comes back as an error message the model can explain, not as a
@@ -327,6 +337,72 @@ the real agent loop on two models. Both `gpt-oss-120b` and `qwen3.8-27b` answere
 exist. gpt-oss took 1.6-3.7 s per question, Qwen 2.3-43 s: the same accuracy with a
 predictable latency.
 
+### Past incidents: a small RAG
+
+A note is a short English text about one incident of one site: what happened, when,
+and why. `search_past_incidents` returns the notes closest in meaning to the query, so
+"certificate problem" finds "the TLS certificate expired" without a single shared
+word. That is the retrieval part; the agent does the rest: the notes it gets back go
+into its context, and it writes the answer from them.
+
+- **No extra service.** Chroma runs inside the process, the store is a folder
+  (`INCIDENTS_PATH`). Embeddings are computed locally by Chroma's built-in model
+  (all-MiniLM-L6-v2 through ONNX, no PyTorch), downloaded once on first use, about
+  80 MB. Chroma's anonymous telemetry is switched off.
+- **English inside, any language outside.** The built-in model knows English only:
+  a Russian query lands about equally far from every note. So the agent writes the
+  search query in English itself, whatever the language of the question.
+- **"Nothing similar" is an answer too.** A vector search always returns the nearest
+  notes, even when none is about the question. Hits beyond a distance threshold
+  (`MAX_DISTANCE`, measured on sample notes) are dropped, so the agent gets an empty
+  list instead of a wrong match.
+- **A note is about the past.** The agent is told to say that a note is a past case
+  and to check the current state with the other tools.
+
+For now only the demo has notes. The real store stays empty until there is a way to
+fill it, and the assistant answers that no notes are set up.
+
+### Demo data
+
+To see the assistant at work without monitoring real sites for weeks:
+
+```bash
+uv run python -m app.installation --demo
+uv run python scripts/ask.py --demo "Shop had timeouts at night last week. Has this happened before?"
+```
+
+```
+  -> list_sites()
+  -> search_past_incidents(query=timeouts at night, site_id=1)
+  -> get_checks_for_site(limit=10, site_id=1)
+
+Yes. A similar issue was recorded for the shop from 2026-10-27 to 2026-10-29: every
+check between 03:00 and 03:15 UTC timed out because a nightly database backup locked
+the orders tables. It was fixed by moving the backup to a read-replica. Recent checks
+(last hour) show the site is up with normal response times.
+
+  [openai/gpt-oss-120b, 11.3s]
+```
+
+The first command builds `demo.db` and `demo-incidents/` from scratch: five made-up
+sites on `example.com`, 60 days of checks every 5 minutes, and notes on four of five
+incidents. Its paths are fixed in `app/demo.py`, and `DATABASE_URL` and
+`INCIDENTS_PATH` do not affect them: a forgotten environment variable cannot send
+made-up incidents into `monitor.db`. The demo sites are inactive, so a server started
+on the demo database by mistake never checks them. Dates are counted from the moment
+of seeding; seed again before showing the demo, or "last week" drifts away.
+
+| Site | What happened | Note |
+| --- | --- | --- |
+| shop | timeouts 03:00-03:15, three nights about 40 days ago and three nights last week | one, on the first time: the nightly backup |
+| api | unreachable for 3 hours about 20 days ago | the TLS certificate expired |
+| blog | unreachable for 2 hours about 10 days ago | DNS records lost in a move |
+| app | HTTP 502 for 20 minutes yesterday | none: a fresh case nobody wrote up |
+| docs | answers of 3.5-4.8 s for two days, still up | search index rebuilt on the same server |
+
+The shop is what the demo is built around: last week's timeouts have no note of their
+own, and the agent connects them to the old one by meaning.
+
 ---
 
 ## Tests
@@ -335,14 +411,18 @@ predictable latency.
 uv run pytest
 ```
 
-No test touches the real network or `monitor.db`: `check_site` runs against
-`httpx.MockTransport`, the API tests against an in-memory SQLite database.
+No test touches `monitor.db` or `demo.db`: `check_site` runs against
+`httpx.MockTransport`, the API tests against an in-memory SQLite database, the
+incident tests against a temporary Chroma store. No test calls the LLM: the tools are
+called directly, the way the agent calls them. The only network access is the
+one-time download of the embedding model on the first run.
 
 ---
 
 ## Roadmap
 
-- Search over notes on past incidents (a small RAG), so the assistant can say
-  "this happened before"
-- Tests for the assistant tools without a real LLM call
+- A tool that merges failed checks into outages ("down 16:40-17:00, HTTP 502"), so
+  the assistant can say when a site went down beyond its last 50 checks
+- The agent writes notes itself after an investigation, with checks in code against
+  junk notes
 - A short screen recording of the assistant at work

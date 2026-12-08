@@ -4,6 +4,8 @@ data in monitor.db and see which tools the agent called on the way to the answer
 
 One question:   uv run python scripts/ask.py "Which sites are down right now?"
 Several:        uv run python scripts/ask.py      (empty line or "exit" to quit)
+Demo data:      uv run python scripts/ask.py --demo [question]
+                (made by 'uv run python -m app.installation --demo')
 
 Works from any folder: the script switches to the project root itself.
 Every question costs 2-4 requests of the free Groq quota.
@@ -17,6 +19,11 @@ from pathlib import Path
 
 ROOT = Path( __file__ ).resolve().parent.parent
 
+# AM 07/Dec/26 - piped or redirected output on Windows is encoded in the ANSI code page
+# (cp1251), which lacks characters the model writes, such as "almost equal" and
+# "greater or equal" signs: printing the answer crashed with UnicodeEncodeError
+sys.stdout.reconfigure( encoding = "utf-8" )
+
 # AM 03/Dec/26 - makes "app" importable when the script is started by its path
 sys.path.insert( 0, str( ROOT ) )
 
@@ -25,7 +32,20 @@ sys.path.insert( 0, str( ROOT ) )
 # app, because app.database builds the engine at import time
 os.chdir( ROOT )
 
-import groq                                                       # noqa: E402
+# AM 07/Dec/26 - --demo points the assistant at the demo data through the same two
+# settings, set before app.config reads them at import. app.demo is safe to import this
+# early: it does not import app.config
+from app.demo import DEMO_DATABASE_URL, DEMO_DB_PATH, DEMO_INCIDENTS_PATH  # noqa: E402
+
+DEMO = "--demo" in sys.argv[ 1: ]
+if DEMO:
+    sys.argv.remove( "--demo" )
+    if not DEMO_DB_PATH.exists():
+        sys.exit( "Demo data not found. Create it first: uv run python -m app.installation --demo" )
+    os.environ[ "DATABASE_URL" ]   = DEMO_DATABASE_URL
+    os.environ[ "INCIDENTS_PATH" ] = str( DEMO_INCIDENTS_PATH )
+
+import groq                                                      # noqa: E402
 from langgraph.errors import GraphRecursionError                  # noqa: E402
 
 from app.assistant.agent import MAX_STEPS, AssistantNotConfigured, ask, build_model  # noqa: E402
@@ -97,7 +117,7 @@ async def main() -> None:
             await answer( " ".join( sys.argv[ 1: ] ) )
             return
 
-        print( "Ask about the monitored sites. Empty line or 'exit' to quit." )
+        print( f"Ask about the monitored sites{' (demo data)' if DEMO else ''}. Empty line or 'exit' to quit." )
         while True:
             # AM 03/Dec/26 - input() blocks, so it runs in a thread and the event loop stays free
             question = ( await asyncio.to_thread( input, "\n? " ) ).strip()

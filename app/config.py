@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     max_concurrent_checks: int = 20
     # AM 23/Jul/26 - hard deadline for ONE check: a backstop above the httpx timeout.
     # httpx applies its timeout per phase (connect, read, ...), and its read timeout
-    # only bounds the gap between chunks — so a slow or dripping server can stretch a
+    # only bounds the gap between chunks - so a slow or dripping server can stretch a
     # check far past request_timeout_seconds. Keep this comfortably larger than
     # request_timeout_seconds so httpx's own, more precise errors normally win.
     check_deadline_seconds: float = 15.0
@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     groq_api_key:      SecretStr | None = None
     assistant_model:   str   = "openai/gpt-oss-120b"
     assistant_timeout: float = 30.0   # AM 01/Dec/26 - seconds for one LLM request
+
+    # AM 05/Dec/26 - folder of the Chroma store with notes on past incidents (the
+    # assistant's search_past_incidents). Relative, like the database path, so a demo
+    # runs with its own folder next to its own database: INCIDENTS_PATH=./demo-incidents
+    incidents_path: str = "./incidents"
 
     # AM 02/Dec/26 - no rate limit of our own on the assistant, by decision: for a local
     # pet project on Groq's free tier it is not worth the code. What guards the quota:

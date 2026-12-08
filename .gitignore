@@ -3,6 +3,9 @@ __pycache__/
 *.db
 .pytest_cache/
 data/
+# AM 05/Dec/26 - Chroma stores with incident notes (INCIDENTS_PATH), like *.db: local data
+incidents/
+demo-incidents/
 
 # AM 01/Dec/26 - secrets (API keys); the repository is public, this must never be committed
 .env
