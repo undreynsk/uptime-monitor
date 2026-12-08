@@ -12,6 +12,11 @@ check - status code, response time, and whether the site was up.
 > concurrency limit, a background task in the application lifespan, a layered
 > architecture, and dependency injection.
 
+On top of it, an [LLM assistant](#llm-assistant) answers questions about the
+monitoring data in plain language. Here it is on the [demo data](#demo-data):
+
+![The assistant answering four questions on the demo data](assets/demo.gif)
+
 ---
 
 ## Tech stack
@@ -60,6 +65,7 @@ tests/
   test_database.py   # tests for the fail-fast DB guard
   test_incidents.py  # the incident store and its tool, on a temporary Chroma store
   test_demo.py       # the demo data: planned incidents in the checks, notes match them
+  test_tools.py      # what get_checks_for_site reports about its own span
 scripts/
   bench_async.py         # sequential vs concurrent checks of 50 real sites
   check_groq_key.py      # is the Groq API key in .env valid
@@ -326,9 +332,17 @@ The site http-500 is down because its last checks all returned HTTP 500 ...
 
 The lines with `->` are the tool calls the agent made before answering. A missing
 key, a missing database, Groq's rate limit or a timeout end with one clear line
-instead of a traceback. There is no HTTP endpoint for the assistant on purpose: the
-command line is enough for a single user, and the agent core (`ask()`) is ready for
-one if a UI ever needs it.
+instead of a traceback. So does a question that needs more data than Groq's free
+tier takes in one request (HTTP 413). Every question, its tool calls, the answer and
+any failure with its full traceback go to `ask.log` in the project root (git-ignored).
+There is no HTTP endpoint for the assistant on purpose: the command line is enough
+for a single user, and the agent core (`ask()`) is ready for one if a UI ever needs it.
+
+**Answering only for what it has seen.** A tool result tells which span it covers:
+`get_checks_for_site` returns the time span of its checks and whether older ones
+exist. The agent is told to answer only for that span and to say what it cannot see,
+instead of taking the last few checks for the whole history. This is a prompt rule,
+so it lowers the risk of a confident wrong answer but does not rule it out.
 
 **Why `openai/gpt-oss-120b`.** `scripts/compare_models.py` seeds an in-memory
 database with known data, prints the correct numbers, and asks six questions through
@@ -425,4 +439,3 @@ one-time download of the embedding model on the first run.
   the assistant can say when a site went down beyond its last 50 checks
 - The agent writes notes itself after an investigation, with checks in code against
   junk notes
-- A short screen recording of the assistant at work

@@ -15,6 +15,11 @@ Verlauf jeder Prüfung - Statuscode, Antwortzeit und ob die Website erreichbar w
 > Parallelität, eine Hintergrundaufgabe im Lifespan der Anwendung, eine geschichtete
 > Architektur und Dependency Injection.
 
+Darauf aufbauend beantwortet ein [LLM-Assistent](#llm-assistent) Fragen zu den
+Monitoring-Daten in natürlicher Sprache. Hier auf den [Demodaten](#demodaten):
+
+![Der Assistent beantwortet vier Fragen zu den Demodaten](assets/demo.gif)
+
 ---
 
 ## Technologie-Stack
@@ -63,6 +68,7 @@ tests/
   test_database.py   # Tests für die Fail-fast-DB-Prüfung
   test_incidents.py  # der Vorfallspeicher und sein Tool, auf einem temporären Chroma-Speicher
   test_demo.py       # die Demodaten: geplante Vorfälle in den Prüfungen, Notizen passen dazu
+  test_tools.py      # was get_checks_for_site über den abgedeckten Zeitraum meldet
 scripts/
   bench_async.py         # 50 echte Websites: nacheinander vs. nebenläufig geprüft
   check_groq_key.py      # ist der Groq-API-Key in .env gültig
@@ -334,9 +340,20 @@ The site http-500 is down because its last checks all returned HTTP 500 ...
 
 Die Zeilen mit `->` sind die Tool-Aufrufe, die der Agent vor der Antwort gemacht hat.
 Fehlender Key, fehlende Datenbank, Rate Limit von Groq oder Timeout enden mit einer
-klaren Zeile statt eines Tracebacks. Einen HTTP-Endpunkt für den Assistenten gibt es
-bewusst nicht: Für einen einzelnen Nutzer reicht die Kommandozeile, und der Kern des
-Agenten (`ask()`) ist dafür bereit, falls je eine Oberfläche ihn braucht.
+klaren Zeile statt eines Tracebacks. Ebenso eine Frage, die mehr Daten braucht, als
+der kostenlose Groq-Tarif in einer Anfrage annimmt (HTTP 413). Jede Frage, ihre
+Tool-Aufrufe, die Antwort und jeder Fehler mit vollständigem Traceback landen in
+`ask.log` im Projektverzeichnis (von git ausgeschlossen). Einen HTTP-Endpunkt für den
+Assistenten gibt es bewusst nicht: Für einen einzelnen Nutzer reicht die
+Kommandozeile, und der Kern des Agenten (`ask()`) ist dafür bereit, falls je eine
+Oberfläche ihn braucht.
+
+**Antwortet nur über das, was er gesehen hat.** Ein Tool-Ergebnis sagt, welchen
+Zeitraum es abdeckt: `get_checks_for_site` liefert die Zeitspanne seiner Prüfungen
+und ob es ältere gibt. Der Agent soll nur über diese Spanne antworten und sagen, was
+er nicht sieht, statt die letzten Prüfungen für die ganze Geschichte zu halten. Das
+ist eine Regel im Prompt: sie senkt das Risiko einer selbstsicheren falschen
+Antwort, schließt es aber nicht aus.
 
 **Warum `openai/gpt-oss-120b`.** `scripts/compare_models.py` füllt eine
 In-Memory-Datenbank mit bekannten Daten, gibt die korrekten Zahlen aus und stellt
@@ -437,4 +454,3 @@ Netzwerkzugriff ist das einmalige Herunterladen des Embedding-Modells beim erste
   sagen kann, wann eine Website ausgefallen ist
 - Der Agent schreibt Notizen nach einer Untersuchung selbst, mit Prüfungen im Code
   gegen Müllnotizen
-- Eine kurze Bildschirmaufnahme des Assistenten bei der Arbeit
