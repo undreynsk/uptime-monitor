@@ -6,6 +6,8 @@ data/
 # AM 05/Dec/26 - Chroma stores with incident notes (INCIDENTS_PATH), like *.db: local data
 incidents/
 demo-incidents/
+# AM 08/Dec/26 - the log of scripts/ask.py: questions and answers, local data too
+ask.log
 
 # AM 01/Dec/26 - secrets (API keys); the repository is public, this must never be committed
 .env

@@ -9,15 +9,30 @@ Demo data:      uv run python scripts/ask.py --demo [question]
 
 Works from any folder: the script switches to the project root itself.
 Every question costs 2-4 requests of the free Groq quota.
+Every question, its tool calls, the answer, the time and any failure go to ask.log
+in the project root.
 """
 
 import asyncio
+import logging
 import os
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path( __file__ ).resolve().parent.parent
+
+# AM 08/Dec/26 - a log of its own for this script, so a failure can be read after the
+# terminal is closed and a slow answer can be traced to its tool calls. A named logger,
+# not basicConfig: the root logger would also collect the INFO chatter of httpx and
+# LangChain. Appends, never rotates: one line per event, a few per question
+LOG_FILE = ROOT / "ask.log"
+log      = logging.getLogger( "ask" )
+handler  = logging.FileHandler( LOG_FILE, encoding = "utf-8" )
+handler.setFormatter( logging.Formatter( "%(asctime)s %(levelname)s %(message)s" ) )
+log.addHandler( handler )
+log.setLevel( logging.INFO )
+log.propagate = False
 
 # AM 07/Dec/26 - piped or redirected output on Windows is encoded in the ANSI code page
 # (cp1251), which lacks characters the model writes, such as "almost equal" and
@@ -52,7 +67,7 @@ from app.assistant.agent import MAX_STEPS, AssistantNotConfigured, ask, build_mo
 from app.database import engine, ensure_db_exists                 # noqa: E402
 
 # AM 03/Dec/26 - the failures a user can actually run into, each with a message that
-# says what to do; anything else is a bug and keeps its traceback. Looked up with
+# says what to do; anything else is a bug, and its traceback goes to ask.log. Looked up with
 # isinstance, like except does, so order matters: APITimeoutError is a subclass of
 # APIConnectionError and has to come first, or a timeout reads as "no network"
 KNOWN_ERRORS = {
@@ -62,6 +77,21 @@ KNOWN_ERRORS = {
     GraphRecursionError:     f"The agent did not finish in {MAX_STEPS} steps, so it was stopped. "
                              "Try a simpler question.",
 }
+
+# AM 08/Dec/26 - Groq's 413: ONE request to the model is larger than the free tier's
+# tokens-per-minute limit, because the tool results piled up in the conversation (a
+# question over the history of several sites pulls hundreds of checks). Unlike 429 it
+# is not temporary: the same question fails again. The SDK has no class for 413, it
+# comes as the general APIStatusError, so it is matched by its status code
+TOO_LARGE = ( "The question needs more data than Groq's free tier takes in one request. "
+              "Ask about one site or a shorter period." )
+
+
+# AM 08/Dec/26 - the message for a failure the user can act on, None for anything else
+def known_message( error: Exception ) -> str | None:
+    if isinstance( error, groq.APIStatusError ) and error.status_code == 413:
+        return TOO_LARGE
+    return next( ( text for kind, text in KNOWN_ERRORS.items() if isinstance( error, kind ) ), None )
 
 # AM 03/Dec/26 - typographic characters the model puts in despite the prompt: they
 # look like plain ones in a terminal but break copying a date or searching for it
@@ -85,21 +115,33 @@ def to_plain( text: str ) -> str:
 
 # AM 03/Dec/26 - asks one question and prints the tool calls, the answer and the time;
 # a known failure is printed as one line and the session goes on
+# AM 08/Dec/26 - the same goes to ask.log; an unexpected failure is one line here and
+# a full traceback there, and the session goes on as well
 async def answer( question: str ) -> None:
     started = time.monotonic()
+    log.info( "question%s: %s", " (demo)" if DEMO else "", question )
     try:
         result = await ask( question )
-    except tuple( KNOWN_ERRORS ) as error:
-        message = next( text for kind, text in KNOWN_ERRORS.items() if isinstance( error, kind ) )
-        print( f"  error: {message}" )
+    except Exception as error:
+        message = known_message( error )
+        if message is None:
+            log.exception( "unexpected failure after %.1fs", time.monotonic() - started )
+            print( f"  error: unexpected failure, the traceback is in {LOG_FILE}" )
+        else:
+            log.warning( "failed after %.1fs: %r", time.monotonic() - started, error )
+            print( f"  error: {message}" )
         return
 
+    elapsed = time.monotonic() - started
     for call in result.tool_calls:
         args = ", ".join( f"{name}={value}" for name, value in call.args.items() )
+        log.info( "tool: %s(%s)", call.name, args )
         print( f"  -> {call.name}({args})" )
+    text = to_plain( result.answer )
+    log.info( "answer in %.1fs, %s: %s", elapsed, result.model, text.replace( "\n", " " ) )
     print()
-    print( to_plain( result.answer ) )
-    print( f"\n  [{result.model}, {time.monotonic() - started:.1f}s]" )
+    print( text )
+    print( f"\n  [{result.model}, {elapsed:.1f}s]" )
 
 
 # AM 03/Dec/26 - one question from the arguments, or an interactive loop without them
@@ -110,6 +152,7 @@ async def main() -> None:
         build_model()
         ensure_db_exists()
     except ( AssistantNotConfigured, RuntimeError ) as error:
+        log.error( "not started: %s", error )
         sys.exit( str( error ) )
 
     try:

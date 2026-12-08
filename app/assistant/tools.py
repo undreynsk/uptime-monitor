@@ -88,14 +88,21 @@ def make_tools(
         return StatsRead.model_validate( stats ).model_dump( mode = "json" )
 
     # AM 01/Dec/26 - individual recent checks, the same rows as GET /sites/{id}/checks
+    # AM 08/Dec/26 - plus what they cover: the time span and whether older checks exist.
+    # Without it the model took the last 20 checks (100 minutes) for the whole history
+    # and answered "no site was down for 3 hours" with confidence (this is wrong).
     async def get_checks_for_site( site_id: int, limit: int = 10 ) -> dict[ str, Any ]:
         async with session_factory() as session:
             if await crud.get_site( session, site_id ) is None:
                 return _no_site( site_id )
-            checks = await crud.get_checks_for_site( session, site_id = site_id, limit = limit )
+            # AM 08/Dec/26 - one row more than asked: if it comes back, older checks exist
+            checks = await crud.get_checks_for_site( session, site_id = site_id, limit = limit + 1 )
+        rows = [ CheckRead.model_validate( check ).model_dump( mode = "json" ) for check in checks[ :limit ] ]
         return {
-            "site_id": site_id,
-            "checks":  [ CheckRead.model_validate( check ).model_dump( mode = "json" ) for check in checks ],
+            "site_id":            site_id,
+            "checks":             rows,
+            "covers":             { "from": rows[ -1 ][ "checked_at" ], "to": rows[ 0 ][ "checked_at" ] } if rows else None,
+            "older_checks_exist": len( checks ) > limit,
         }
 
     # AM 05/Dec/26 - notes on past incidents closest in meaning to the query. An empty
@@ -137,7 +144,9 @@ def make_tools(
             name        = "get_checks_for_site",
             description = "Recent individual checks of one site, newest first: time (UTC), "
                           "up or down, HTTP status code, response time, error tag "
-                          "(timeout, connect_error, request_error, http_5xx).",
+                          "(timeout, connect_error, request_error, http_5xx). covers is the "
+                          "time span of the returned checks; older_checks_exist = true means "
+                          "there is earlier history that this result does not show.",
             args_schema = ChecksArgs,
         ),
         StructuredTool.from_function(

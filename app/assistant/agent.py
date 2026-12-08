@@ -25,6 +25,9 @@ from app.models import utcnow
 # AM 03/Dec/26 - plain text, because the only front end is a terminal (scripts/ask.py),
 # which prints Markdown as raw asterisks and pipes. A UI that renders Markdown would
 # need this rule moved out of the prompt into a parameter of ask().
+# AM 08/Dec/26 - the coverage rule: a general way to say "no answer" for questions the
+# tools cannot answer, instead of a tool for every question. It works together with
+# what the tools report about their own span (covers, older_checks_exist, period_hours)
 SYSTEM_PROMPT = """You are the assistant of an uptime monitoring service.
 You answer questions about monitored websites using ONLY the data returned by your tools.
 
@@ -33,6 +36,12 @@ Rules:
 - Users name sites by name or URL. Call list_sites to find the site id first.
 - If a tool returns an error, explain it plainly (for example: no such site).
 - uptime_percent = null means there were no checks in that window, not 0% uptime.
+- Every tool result covers a limited span: get_stats_for_site the last period_hours,
+  get_checks_for_site the span in covers (older_checks_exist = true means earlier
+  history you have not seen), search_past_incidents only incidents someone wrote a
+  note about. Answer only for what the results cover. If the question asks about more,
+  say which period you checked and that you cannot answer for the rest. Never present
+  a partial view as the full answer.
 - A site counts as up when it answered with a status below 500.
 - All times are UTC. The current time is {now}.
 - Be brief: a few sentences, key numbers first. Reply in the language of the question.
